@@ -1,0 +1,79 @@
+---
+# Deploys the website from S3 to every web server.
+# Safe to run again and again: a second run with nothing new reports changed=0.
+# app_bucket, app_name and aws_region come from inventory.ini (written by Terraform).
+
+- name: Deploy the website
+  hosts: webservers
+  become: true
+
+  vars:
+    staging_dir: "/opt/{{ app_name }}"   # where the zip is downloaded and unpacked
+    web_root: /var/www/html               # where Apache serves files from
+
+  tasks:
+    - name: Install Apache and unzip
+      ansible.builtin.dnf:
+        name:
+          - httpd
+          - unzip
+        state: present
+
+    - name: Create the staging folder
+      ansible.builtin.file:
+        path: "{{ staging_dir }}"
+        state: directory
+        mode: "0755"
+
+    # "aws s3 sync" only downloads when the zip in S3 is new or different
+    - name: Download the app zip from S3 (only if it changed)
+      ansible.builtin.command: >
+        aws s3 sync s3://{{ app_bucket }}/app/ {{ staging_dir }}/ --region {{ aws_region }}
+      register: s3_sync
+      changed_when: "'download:' in s3_sync.stdout"
+
+    - name: Remove the old unpacked copy when a new zip arrived
+      ansible.builtin.file:
+        path: "{{ staging_dir }}/{{ app_name }}"
+        state: absent
+      when: s3_sync.changed
+
+    - name: Unpack the zip (skipped if it's already unpacked)
+      ansible.builtin.unarchive:
+        src: "{{ staging_dir }}/{{ app_name }}.zip"
+        dest: "{{ staging_dir }}"
+        remote_src: true
+        creates: "{{ staging_dir }}/{{ app_name }}"
+      register: unpack
+
+    # A new version replaces the whole site, so deleted pages don't linger
+    - name: Empty the web root when a new version was unpacked
+      ansible.builtin.file:
+        path: "{{ web_root }}"
+        state: absent
+      when: unpack.changed
+
+    - name: Make sure the web root exists
+      ansible.builtin.file:
+        path: "{{ web_root }}"
+        state: directory
+        mode: "0755"
+
+    - name: Copy the site into the web root
+      ansible.builtin.copy:
+        src: "{{ staging_dir }}/{{ app_name }}/"
+        dest: "{{ web_root }}/"
+        remote_src: true
+        mode: preserve
+
+    - name: Start Apache now and on every boot
+      ansible.builtin.service:
+        name: httpd
+        state: started
+        enabled: true
+
+    - name: Check the site answers on this server
+      ansible.builtin.uri:
+        url: http://localhost/
+        status_code: 200
+      changed_when: false

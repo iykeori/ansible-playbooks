@@ -1,0 +1,8 @@
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+.DS_Store
+# the website zip is uploaded by Terraform; keep it out of Git if it is large
+# app/*.zip
